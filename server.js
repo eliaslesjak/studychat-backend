@@ -13,6 +13,7 @@ const findUserByUsername = db.prepare('SELECT * FROM users WHERE username = ?');
 const findUserByEmail = db.prepare('SELECT * FROM users WHERE email = ?');
 const getUserById = db.prepare('SELECT id, username, email, total_points FROM users WHERE id = ?');
 const updateUserPoints = db.prepare('UPDATE users SET total_points = total_points + ? WHERE id = ?');
+const insertActivity = db.prepare('INSERT INTO activities (user_id, subject, minutes, points) VALUES (?, ?, ?, ?)');
 const getLeaderboard = db.prepare('SELECT id, username, total_points FROM users ORDER BY total_points DESC LIMIT 50');
 const insertMessage = db.prepare('INSERT INTO messages (sender_id, receiver_id, content) VALUES (?, ?, ?)');
 const getAllUsers = db.prepare('SELECT id, username, total_points FROM users ORDER BY username');
@@ -95,6 +96,37 @@ app.get('/api/conversations', authenticateToken, (req, res) => {
   const getConvs = db.prepare(`SELECT u.id, u.username, u.total_points, m.content as last_message, m.created_at as last_message_time FROM users u LEFT JOIN messages m ON m.id = (SELECT m2.id FROM messages m2 WHERE (m2.sender_id = ? AND m2.receiver_id = u.id) OR (m2.sender_id = u.id AND m2.receiver_id = ?) ORDER BY m2.created_at DESC LIMIT 1) WHERE u.id != ? ORDER BY m.created_at DESC`);
   res.json(getConvs.all(req.user.id, req.user.id, req.user.id));
 });
+app.post('/api/bot/generate-notes', authenticateToken, (req, res) => {
+  try {
+    const { unit_name, unit_code, difficulty_level } = req.body;
+    if (!unit_name) return res.status(400).json({ error: 'Unit name is required' });
+    const userId = req.user.id;
+    const level = difficulty_level || 'intermediate';
+    const generatedNotes = generateUnitNotes(unit_name, unit_code, level);
+    const insertNote = db.prepare('INSERT INTO notes (user_id, unit_name, unit_code, notes_content, topics_covered, difficulty_level) VALUES (?, ?, ?, ?, ?, ?)');
+    const result = insertNote.run(userId, unit_name, unit_code || null, generatedNotes.content, generatedNotes.topics, level);
+    db.prepare('UPDATE users SET total_points = total_points + 10 WHERE id = ?').run(userId);
+    res.json({ success: true, note_id: result.lastInsertRowid, unit_name, unit_code, notes_content: generatedNotes.content, topics_covered: generatedNotes.topics, difficulty_level: level, points_awarded: 10, message: 'Study notes generated successfully!' });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+app.get('/api/bot/notes', authenticateToken, (req, res) => {
+  try {
+    const notes = db.prepare('SELECT * FROM notes WHERE user_id = ? ORDER BY generated_at DESC').all(req.user.id);
+    res.json({ notes });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+app.get('/api/bot/notes/:id', authenticateToken, (req, res) => {
+  try {
+    const note = db.prepare('SELECT * FROM notes WHERE id = ? AND user_id = ?').get(parseInt(req.params.id), req.user.id);
+    if (!note) return res.status(404).json({ error: 'Note not found' });
+    res.json({ note });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+function generateUnitNotes(unitName, unitCode, difficulty) {
+  const topics = ['Introduction and Key Concepts', 'Core Theories and Frameworks', 'Practical Applications', 'Case Studies and Examples', 'Assessment Preparation', 'Further Reading and Resources'];
+  const content = '\n# ' + unitName + (unitCode ? ' (' + unitCode + ')' : '') + '\n\n## 📚 Study Notes - Difficulty: ' + difficulty.charAt(0).toUpperCase() + difficulty.slice(1) + '\n\n### Overview\nThis unit covers fundamental and advanced concepts in **' + unitName + '**. The notes below are structured to help you master the material for assessments and practical application.\n\n---\n\n### 1. ' + topics[0] + '\nUnderstanding the foundations of ' + unitName + ' is essential for success in this unit. Key areas include:\n- Definition and scope of ' + unitName + '\n- Historical context and evolution\n- Why this unit matters in your degree program\n\n### 2. ' + topics[1] + '\nDive into the theoretical frameworks that underpin ' + unitName + ':\n- Core principles and axioms\n- Key models and their applications\n- Limitations and criticisms\n\n### 3. ' + topics[2] + '\nApply what you\'ve learned through practical scenarios:\n- Real-world examples\n- Problem-solving techniques\n- Common pitfalls and how to avoid them\n\n### 4. ' + topics[3] + '\nStudy detailed case analyses:\n- Case study breakdowns\n- Lessons learned\n- Application to similar problems\n\n### 5. ' + topics[4] + '\nPrepare for assessments with:\n- Key formulas and definitions\n- Practice questions\n- Exam tips and strategies\n\n### 6. ' + topics[5] + '\nExpand your knowledge:\n- Recommended textbooks\n- Online resources\n- Academic papers\n\n---\n\n### 🎯 Quick Summary\n- **Unit:** ' + unitName + '\n- **Code:** ' + (unitCode || 'N/A') + '\n- **Level:** ' + difficulty + '\n- **Topics Covered:** ' + topics.join(', ') + '\n\n*Generated by StudyChat AI Study Bot*\n';
+  return { content, topics: topics.join(', ') };
+}
 const httpServer = createServer(app);
 const io = new Server(httpServer, { cors: { origin: true, credentials: true } });
 const onlineUsers = new Map();
